@@ -31,16 +31,22 @@ class ResendPendingEmailAction extends Action
                 ->body(__('profile-filament::pages/settings/email/actions/resend-pending-email.notifications.success.body'))
         );
 
-        $this->action(function (?PendingUserEmail $record) {
+        $this->action(function (?PendingUserEmail $record): void {
             if (! $record) {
                 return;
             }
 
             $record->loadMissing('user');
 
+            $user = $record->user;
+
+            if (! $user) {
+                $this->cancel();
+            }
+
             // We'll let the user attempt this 3 times every 10 minutes.
             if (RateLimiter::tooManyAttempts(
-                key: $rateLimitKey = $this->rateLimitKey($record->user),
+                key: $rateLimitKey = $this->rateLimitKey($user),
                 maxAttempts: 3,
             )) {
                 $this->getRateLimitedNotification(RateLimiter::availableIn($rateLimitKey))?->send();
@@ -50,15 +56,15 @@ class ResendPendingEmailAction extends Action
 
             RateLimiter::hit(key: $rateLimitKey, decaySeconds: 60 * 10);
 
-            $result = $this->process(function (?PendingUserEmail $record) {
+            $result = $this->process(function (?PendingUserEmail $record) use ($user): bool {
                 if (! $record) {
                     return false;
                 }
 
-                // Make sure the timestamp ges updated to allow more expiration time.
+                // Extend the time available to verify the pending email.
                 $record->touch('created_at');
 
-                $this->sendEmailChangeVerification($record->user, $record);
+                $this->sendEmailChangeVerification($user, $record);
 
                 return true;
             });

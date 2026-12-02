@@ -3,8 +3,11 @@
 declare(strict_types=1);
 
 use Filament\Actions\Testing\TestAction;
+use Filament\Support\Exceptions\Cancel;
+use Illuminate\Http\Request;
 use Illuminate\Notifications\AnonymousNotifiable;
 use Rawilk\ProfileFilament\Actions\PendingUserEmails\UpdateUserEmailAction;
+use Rawilk\ProfileFilament\Filament\Actions\Emails\ResendPendingEmailAction;
 use Rawilk\ProfileFilament\Livewire\Emails\UserEmail;
 use Rawilk\ProfileFilament\Models\PendingUserEmail;
 use Rawilk\ProfileFilament\Notifications\Emails\NoticeOfEmailChangeRequest;
@@ -163,13 +166,32 @@ describe('re-send pending email change notification', function () {
             ])
             ->assertSuccessful();
 
-        Notification::assertSentOnDemand(VerifyEmailChange::class, function (VerifyEmailChange $notification, array $channels, AnonymousNotifiable $notifiable) {
+        Notification::assertSentOnDemand(VerifyEmailChange::class, function (VerifyEmailChange $notification, array $channels, AnonymousNotifiable $notifiable) use ($record) {
             expect($notifiable->routes['mail'])->toBe('new@example.test');
+            expect(Request::create($notification->url)->query('token'))->toBe($record->token);
 
             return true;
         });
 
         expect($record->refresh())->created_at->toBe(now());
+    });
+
+    it('cancels the resend when the pending email owner is missing', function () {
+        $this->freezeSecond();
+
+        $owner = User::factory()->create();
+        $record = PendingUserEmail::factory()->for($owner)->create();
+        $createdAt = $record->created_at;
+        $owner->delete();
+
+        $this->travel(30)->minutes();
+
+        $action = ResendPendingEmailAction::make()->record($record);
+
+        expect(fn () => $action->call())->toThrow(Cancel::class);
+        expect($record->refresh()->created_at)->toEqual($createdAt);
+        expect(RateLimiter::attempts($action->rateLimitKey($this->user)))->toBe(0);
+        Notification::assertSentOnDemandTimes(VerifyEmailChange::class, 0);
     });
 
     it('rate limits re-sending the email', function () {
